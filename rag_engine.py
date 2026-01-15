@@ -1,11 +1,11 @@
 """RAG Engine for financial document analysis using LangChain and Chroma."""
 
 import os
-from typing import List, Tuple
+from typing import List
 from dotenv import load_dotenv
 from langchain_core.output_parsers import StrOutputParser
-from langchain_community.document_loaders import PyMuPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_pymupdf4llm import PyMuPDF4LLMLoader
+from langchain_text_splitters import MarkdownHeaderTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
 from langchain_groq import ChatGroq
@@ -27,61 +27,23 @@ def process_document_to_chroma(uploaded_file_path: str):
         Chroma vector store containing embedded documents.
     """
 
-    def classify_section(text: str) -> str:
-        """Classify document section to optimize chunking parameters.
-        
-        Args:
-            text: Content to classify.
-            
-        Returns:
-            Section category for appropriate chunk sizing.
-        """
-        t = text.lower()
-        if "management discussion" in t or "md&a" in t:
-            return "mdna"
-        if "risk" in t:
-            return "risk"
-        if "financial statement" in t or "balance sheet" in t:
-            return "financials"
-        if "notes to" in t:
-            return "notes"
-        if "notice" in t or "e-voting" in t or "agm" in t:
-            return "legal"
-        return "other"
-
     # Load PDF documents
-    loader = PyMuPDFLoader(uploaded_file_path)
+    loader = PyMuPDF4LLMLoader(uploaded_file_path,mode="single")
     try:
-        docs = loader.load()
+        markdown_document = loader.load()
     except Exception as e:
         raise RuntimeError(f"Failed to parse PDF: {str(e)}")
     
-    # Filter and classify sections
-    filtered_docs = []
-    for doc in docs:
-        section = classify_section(doc.page_content)
-        # Skip legal/notice pages - they add noise without analytical value
-        if section != "legal":
-            doc.metadata["section"] = section
-            filtered_docs.append(doc)
-    def get_chunk_params(section: str) -> Tuple[int, int]:
-        """Get optimal chunk size and overlap for document section.
-        
-        Financial content requires larger chunks to preserve context.
-        """
-        if section in ["financials", "notes"]:
-            return 1800, 300  # Larger chunks for tables and numbers
-        return 1200, 150  # Standard chunks for narrative text
-
     # Intelligently split documents based on section type
-    all_splits = []
-    for doc in filtered_docs:
-        chunk_size, overlap = get_chunk_params(doc.metadata["section"])
-        splitter = RecursiveCharacterTextSplitter(
-           chunk_size=chunk_size,
-            chunk_overlap=overlap
-        )
-        all_splits.extend(splitter.split_documents([doc]))
+    headers_to_split_on = [
+        ("#", "Header 1"),
+        ("##", "Header 2"),
+        ("###", "Header 3"),
+    ]
+
+    markdown_splitter = MarkdownHeaderTextSplitter(headers_to_split_on)
+    all_splits = markdown_splitter.split_text(markdown_document[0].page_content)
+    
     
     # Create embeddings using BGE model (optimized for financial text)
     embeddings = HuggingFaceEmbeddings(model_name="BAAI/bge-small-en-v1.5")
